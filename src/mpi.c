@@ -3,6 +3,7 @@
 #include "benchmark.h"
 #include "common.h"
 #include "csv_reader.h"
+#include "dataset.h"
 #include "finite_difference.h"
 #include "mpi_partition.h"
 
@@ -65,7 +66,7 @@ int main(int argc, char **argv)
 
     if (rank == 0) {
         load_start = MPI_Wtime();
-        if (csv_load_series(cfg.dataset_path, cfg.max_elements, &series) != 0) {
+        if (dataset_load_series(&cfg, &series) != 0) {
             load_ok = 0;
         } else if (series.count > 2147483647U) {
             fprintf(stderr, "Error: dataset is too large for the MPI path.\n");
@@ -140,9 +141,9 @@ int main(int argc, char **argv)
         metrics.communication_ms = seconds_to_ms(max_comm);
         metrics.total_ms = seconds_to_ms(max_total);
 
-        print_run_header("MPI", cfg.dataset_path, series.count, TIME_STEP_HOURS,
-                         size, 0, 0, -1.0);
-        csv_print_load_summary(&series);
+        print_run_header("MPI", dataset_display_path(&cfg, &series), series.count,
+                         TIME_STEP_HOURS, size, 0, 0, -1.0);
+        dataset_print_load_summary(&series);
         print_benchmark_results(&metrics);
         print_preview_results(&series, result, series.count);
 

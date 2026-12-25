@@ -2,6 +2,7 @@
 #include "common.h"
 #include "csv_reader.h"
 #include "cuda_check.h"
+#include "dataset.h"
 #include "fd_kernel.cuh"
 
 #include <stdio.h>
@@ -47,7 +48,7 @@ int main(int argc, char **argv)
     total_start = monotonic_seconds();
 
     load_start = monotonic_seconds();
-    if (csv_load_series(cfg.dataset_path, cfg.max_elements, &series) != 0) {
+    if (dataset_load_series(&cfg, &series) != 0) {
         return EXIT_FAILURE;
     }
     load_end = monotonic_seconds();
@@ -99,10 +100,10 @@ int main(int argc, char **argv)
     metrics.processing_ms = metrics.kernel_ms;
     metrics.total_ms = seconds_to_ms(total_end - total_start);
 
-    print_run_header("CUDA", cfg.dataset_path, series.count, TIME_STEP_HOURS,
-                     0, 0, block_size, -1.0);
+    print_run_header("CUDA", dataset_display_path(&cfg, &series), series.count,
+                     TIME_STEP_HOURS, 0, 0, block_size, -1.0);
     printf("CUDA grid size: %d\n", grid_size);
-    csv_print_load_summary(&series);
+    dataset_print_load_summary(&series);
     print_benchmark_results(&metrics);
     print_preview_results(&series, h_result, series.count);
 

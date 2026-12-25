@@ -26,7 +26,7 @@ MPI_LINK     := $(shell $(MPICC) -showme:link)
 BUILD := build
 OBJ   := $(BUILD)/obj
 
-COMMON_SRCS := src/common.c src/csv_reader.c src/finite_difference.c src/benchmark.c
+COMMON_SRCS := src/common.c src/csv_reader.c src/dataset.c src/finite_difference.c src/benchmark.c
 HOST_SRCS   := $(COMMON_SRCS) src/system_info.c
 
 COMMON_OBJS     := $(patsubst src/%.c,$(OBJ)/host/%.o,$(COMMON_SRCS))
@@ -113,13 +113,16 @@ sysinfo_gpu: $(OBJ)/cuda/system_info_gpu.o $(OBJ)/cuda/sysinfo_gpu.o
 test_csv_reader: $(COMMON_OBJS) tests/test_csv_reader.c
 	$(CC) $(CFLAGS) tests/test_csv_reader.c $(COMMON_SRCS) -o $@ $(LDFLAGS)
 
+test_dataset: $(COMMON_OBJS) tests/test_dataset.c
+	$(CC) $(CFLAGS) tests/test_dataset.c $(COMMON_SRCS) -o $@ $(LDFLAGS)
+
 test_sequential: $(OBJ)/host/common.o $(OBJ)/host/finite_difference.o tests/test_sequential.c
 	$(CC) $(CFLAGS) tests/test_sequential.c src/common.c src/finite_difference.c -o $@ $(LDFLAGS)
 
 test_correctness: $(OBJ)/host/common.o tests/test_correctness.c
 	$(CC) $(CFLAGS) tests/test_correctness.c src/common.c -o $@ $(LDFLAGS)
 
-test: sequential mpi omp cuda hybrid test_csv_reader test_sequential test_correctness
+test: sequential mpi omp cuda hybrid test_csv_reader test_dataset test_sequential test_correctness
 	bash tests/run_validation.sh
 
 experiments:
@@ -128,4 +131,4 @@ experiments:
 clean:
 	rm -rf $(BUILD)
 	rm -f sequential mpi omp cuda hybrid sysinfo sysinfo_gpu
-	rm -f test_csv_reader test_sequential test_correctness
+	rm -f test_csv_reader test_dataset test_sequential test_correctness

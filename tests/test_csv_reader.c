@@ -35,24 +35,6 @@ int main(void)
     }
     csv_free_series(&series);
 
-    if (csv_load_series("datasets/open-meteo-30.05N31.30E28m.csv", 5, &series) != 0) {
-        csv_free_series(&series);
-        return fail("unable to load open-meteo dataset");
-    }
-    if (series.count != 5) {
-        failures += fail("open-meteo N=5 count mismatch");
-    }
-    if (series.temperature_column != 1) {
-        failures += fail("open-meteo temperature column should be 1");
-    }
-    if (fabs(series.temperatures[0] - 12.1) > 1e-12) {
-        failures += fail("open-meteo first temperature mismatch");
-    }
-    if (series.skipped_meta < 3) {
-        failures += fail("open-meteo metadata/header rows were not skipped");
-    }
-    csv_free_series(&series);
-
     if (csv_load_series("datasets/newyork_weather.csv", 4, &series) != 0) {
         return fail("unable to load newyork dataset");
     }

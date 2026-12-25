@@ -9,8 +9,11 @@ cd "$ROOT"
 
 REPEATS="${EXPERIMENT_REPEATS:-3}"
 TIMEOUT_SEC="${EXPERIMENT_TIMEOUT:-180}"
-DATASETS_STR="${EXPERIMENT_DATASETS:-datasets/cairo_weather.csv datasets/newyork_weather.csv datasets/open-meteo-30.05N31.30E28m.csv}"
+DATASETS_STR="${EXPERIMENT_DATASETS:-datasets/cairo_weather.csv datasets/newyork_weather.csv}"
 SIZES_STR="${EXPERIMENT_SIZES:-1000 1000000 100000000}"
+CSV_LIMIT=2000000
+RANDOM_SEED="${EXPERIMENT_RANDOM_SEED:-42}"
+export HPC_RANDOM_SEED="$RANDOM_SEED"
 MPI_PROCS_STR="${EXPERIMENT_MPI_PROCS:-1 2 4 8}"
 OMP_THREADS_STR="${EXPERIMENT_OMP_THREADS:-1 2 4 8}"
 CUDA_BLOCKS_STR="${EXPERIMENT_CUDA_BLOCKS:-64 128 256 512}"
@@ -79,8 +82,17 @@ have_cmd() {
 dataset_name() {
     local path="$1"
     local base
+    if [[ "$path" == "synthetic" ]]; then
+        printf 'synthetic'
+        return
+    fi
     base="$(basename "$path")"
     printf '%s' "${base%.csv}"
+}
+
+is_synthetic_size() {
+    local size="$1"
+    [[ "$size" != "full" && "$size" -gt "$CSV_LIMIT" ]]
 }
 
 size_args() {
@@ -91,11 +103,24 @@ size_args() {
     if [[ "$size" == "full" ]]; then
         return
     fi
+    if is_synthetic_size "$size"; then
+        printf '%s' "$size"
+        return
+    fi
     if [[ -n "$available" && "$size" -gt "$available" ]]; then
         printf '%s' "$available"
         return
     fi
     printf '%s' "$size"
+}
+
+command_dataset_path() {
+    local dataset="$1"
+    if [[ "$dataset" == "synthetic" ]]; then
+        printf '%s' "datasets/cairo_weather.csv"
+        return
+    fi
+    printf '%s' "$dataset"
 }
 
 largest_configured_size() {
@@ -254,29 +279,64 @@ hybrid_largest_default_covered() {
     return 1
 }
 
+count_csv_sizes() {
+    local size
+    local count=0
+    for size in "${SIZES[@]}"; do
+        if ! is_synthetic_size "$size"; then
+            count=$((count + 1))
+        fi
+    done
+    printf '%s' "$count"
+}
+
+count_synthetic_sizes() {
+    local size
+    local count=0
+    for size in "${SIZES[@]}"; do
+        if is_synthetic_size "$size"; then
+            count=$((count + 1))
+        fi
+    done
+    printf '%s' "$count"
+}
+
 count_total_runs() {
     local n_ds=${#DATASETS[@]}
-    local n_sz=${#SIZES[@]}
+    local n_csv
+    local n_syn
+    local n_sz
     local n_mpi=${#MPI_PROCS[@]}
     local n_omp=${#OMP_THREADS[@]}
     local n_blk=${#CUDA_BLOCKS[@]}
     local n_frac=${#GPU_FRACTIONS[@]}
-    local seq=$((n_ds * n_sz * REPEATS))
-    local mpi=$((n_ds * n_sz * n_mpi * REPEATS))
-    local omp=$((n_ds * n_sz * n_omp * REPEATS))
-    local cuda=$((n_ds * n_sz * n_blk * REPEATS))
-    local hybrid=$((n_ds * n_sz * n_frac * REPEATS))
-    local extra_mpi=$n_mpi
-    local extra_omp=$n_omp
-    local extra_blk=$n_blk
-    local hybrid_extra=0
-    if [[ "$n_sz" -gt 0 ]]; then
+    local seq mpi omp cuda hybrid extra_mpi extra_omp extra_blk hybrid_extra=0
+    local largest sweep_ds
+
+    n_csv="$(count_csv_sizes)"
+    n_syn="$(count_synthetic_sizes)"
+    n_sz=$((n_ds * n_csv + n_syn))
+    seq=$((n_sz * REPEATS))
+    mpi=$((n_sz * n_mpi * REPEATS))
+    omp=$((n_sz * n_omp * REPEATS))
+    cuda=$((n_sz * n_blk * REPEATS))
+    hybrid=$((n_sz * n_frac * REPEATS))
+    extra_mpi=$n_mpi
+    extra_omp=$n_omp
+    extra_blk=$n_blk
+    if [[ "${#SIZES[@]}" -gt 0 ]]; then
         if hybrid_largest_default_covered; then
             extra_mpi=$((n_mpi - 1))
             extra_omp=$((n_omp - 1))
             extra_blk=$((n_blk - 1))
         fi
-        hybrid_extra=$((n_ds * (extra_mpi + extra_omp + extra_blk) * REPEATS))
+        largest="$(largest_configured_size)"
+        if is_synthetic_size "$largest"; then
+            sweep_ds=1
+        else
+            sweep_ds=$n_ds
+        fi
+        hybrid_extra=$((sweep_ds * (extra_mpi + extra_omp + extra_blk) * REPEATS))
     fi
     total_runs=$((seq + mpi + omp + cuda + hybrid + hybrid_extra))
 }
@@ -293,7 +353,10 @@ write_configuration() {
         echo "Timeout seconds: ${TIMEOUT_SEC}"
         echo "Datasets: ${DATASETS[*]}"
         echo "Sizes: ${SIZES[*]}"
-        echo "If a requested N exceeds a cleaned dataset, the run uses every available observation."
+        echo "CSV limit: N <= ${CSV_LIMIT} reads the selected CSV dataset."
+        echo "Synthetic sizes: N > ${CSV_LIMIT} generate temperatures in [15, 35] C."
+        echo "Synthetic random seed: ${HPC_RANDOM_SEED}"
+        echo "If a CSV-path N exceeds a cleaned dataset, the run uses every available observation."
         local dataset
         for dataset in "${DATASETS[@]}"; do
             echo "Cleaned length $(dataset_name "$dataset"): ${CLEANED_COUNT[$dataset]:-unknown}"
@@ -393,33 +456,35 @@ run_one() {
 
     local -a cmd=()
     local n_arg
+    local dataset_path
     n_arg="$(size_args "$size" "$dataset")"
+    dataset_path="$(command_dataset_path "$dataset")"
 
     case "$impl" in
         sequential)
             cmd=(build/sequential)
             [[ -n "$n_arg" ]] && cmd+=("$n_arg")
-            cmd+=("$dataset")
+            cmd+=("$dataset_path")
             ;;
         omp)
             cmd=(build/omp)
             [[ -n "$n_arg" ]] && cmd+=("$n_arg")
-            cmd+=("$dataset")
+            cmd+=("$dataset_path")
             ;;
         mpi)
             cmd=("${MPIRUN[@]}" -np "$mpi_procs" build/mpi)
             [[ -n "$n_arg" ]] && cmd+=("$n_arg")
-            cmd+=("$dataset")
+            cmd+=("$dataset_path")
             ;;
         cuda)
             cmd=(build/cuda)
             [[ -n "$n_arg" ]] && cmd+=("$n_arg")
-            cmd+=("$dataset" --block-size "$block_size")
+            cmd+=("$dataset_path" --block-size "$block_size")
             ;;
         hybrid)
             cmd=("${MPIRUN[@]}" -np "$mpi_procs" build/hybrid)
             [[ -n "$n_arg" ]] && cmd+=("$n_arg")
-            cmd+=("$dataset" --block-size "$block_size" --gpu-fraction "$gpu_fraction")
+            cmd+=("$dataset_path" --block-size "$block_size" --gpu-fraction "$gpu_fraction")
             ;;
         *)
             log_msg "Unknown implementation: $impl"
@@ -449,7 +514,7 @@ run_one() {
         return
     fi
 
-    if [[ ! -f "$dataset" ]]; then
+    if ! is_synthetic_size "$size" && [[ ! -f "$dataset" ]]; then
         {
             echo "ERROR: dataset not found: ${dataset}"
             echo "Command: ${command_str}"
@@ -476,10 +541,18 @@ run_one() {
     if [[ "$rc" -eq 124 ]]; then
         printf '\nERROR: timed out after %s seconds\n' "$TIMEOUT_SEC" >> "$log_path"
     fi
-    if [[ "$size" != "full" && -n "${CLEANED_COUNT[$dataset]:-}" && "$size" -gt "${CLEANED_COUNT[$dataset]}" ]]; then
+    if ! is_synthetic_size "$size" && [[ "$size" != "full" && -n "${CLEANED_COUNT[$dataset]:-}" && "$size" -gt "${CLEANED_COUNT[$dataset]}" ]]; then
         {
             printf 'NOTE: requested N=%s exceeds cleaned dataset length %s; ran with N=%s.\n' \
                 "$size" "${CLEANED_COUNT[$dataset]}" "$n_arg"
+            cat "$log_path"
+        } > "${log_path}.tmp"
+        mv "${log_path}.tmp" "$log_path"
+    fi
+    if is_synthetic_size "$size"; then
+        {
+            printf 'NOTE: requested N=%s exceeds %s; generated synthetic temperatures with seed %s.\n' \
+                "$size" "$CSV_LIMIT" "$HPC_RANDOM_SEED"
             cat "$log_path"
         } > "${log_path}.tmp"
         mv "${log_path}.tmp" "$log_path"
@@ -557,72 +630,118 @@ reason_for() {
     esac
 }
 
+for_each_dataset_size() {
+    local callback="$1"
+    shift
+    local dataset size
+
+    for dataset in "${DATASETS[@]}"; do
+        for size in "${SIZES[@]}"; do
+            if is_synthetic_size "$size"; then
+                continue
+            fi
+            "$callback" "$dataset" "$size" "$@"
+        done
+    done
+    for size in "${SIZES[@]}"; do
+        if is_synthetic_size "$size"; then
+            "$callback" "synthetic" "$size" "$@"
+        fi
+    done
+}
+
+run_sequential_size() {
+    local dataset="$1"
+    local size="$2"
+    local avail="$3"
+    local reason="$4"
+    local repeat
+    for repeat in $(seq 1 "$REPEATS"); do
+        run_one sequential "$dataset" "$size" "" "" "" "" "$repeat" "$avail" "$reason"
+    done
+}
+
+run_omp_size() {
+    local dataset="$1"
+    local size="$2"
+    local avail="$3"
+    local reason="$4"
+    local threads repeat
+    for threads in "${OMP_THREADS[@]}"; do
+        for repeat in $(seq 1 "$REPEATS"); do
+            run_one omp "$dataset" "$size" "" "$threads" "" "" "$repeat" "$avail" "$reason"
+        done
+    done
+}
+
+run_mpi_size() {
+    local dataset="$1"
+    local size="$2"
+    local avail="$3"
+    local reason="$4"
+    local procs repeat
+    for procs in "${MPI_PROCS[@]}"; do
+        for repeat in $(seq 1 "$REPEATS"); do
+            run_one mpi "$dataset" "$size" "$procs" "" "" "" "$repeat" "$avail" "$reason"
+        done
+    done
+}
+
+run_cuda_size() {
+    local dataset="$1"
+    local size="$2"
+    local avail="$3"
+    local reason="$4"
+    local block repeat
+    for block in "${CUDA_BLOCKS[@]}"; do
+        for repeat in $(seq 1 "$REPEATS"); do
+            run_one cuda "$dataset" "$size" "" "" "$block" "" "$repeat" "$avail" "$reason"
+        done
+    done
+}
+
+run_hybrid_size() {
+    local dataset="$1"
+    local size="$2"
+    local avail="$3"
+    local reason="$4"
+    local fraction repeat
+    for fraction in "${GPU_FRACTIONS[@]}"; do
+        for repeat in $(seq 1 "$REPEATS"); do
+            run_one hybrid "$dataset" "$size" "$HYBRID_MPI" "$HYBRID_THREADS" \
+                "$HYBRID_BLOCK" "$fraction" "$repeat" "$avail" "$reason"
+        done
+    done
+}
+
 run_campaign() {
-    local dataset size repeat threads procs block fraction
     local avail reason
+    local skip_default=0
+    local sweep_size
+    local -a sweep_datasets=()
+    local dataset procs threads block repeat
 
     avail="$(availability_for sequential)"
     reason="$(reason_for sequential)"
-    for dataset in "${DATASETS[@]}"; do
-        for size in "${SIZES[@]}"; do
-            for repeat in $(seq 1 "$REPEATS"); do
-                run_one sequential "$dataset" "$size" "" "" "" "" "$repeat" "$avail" "$reason"
-            done
-        done
-    done
+    for_each_dataset_size run_sequential_size "$avail" "$reason"
 
     avail="$(availability_for omp)"
     reason="$(reason_for omp)"
-    for dataset in "${DATASETS[@]}"; do
-        for size in "${SIZES[@]}"; do
-            for threads in "${OMP_THREADS[@]}"; do
-                for repeat in $(seq 1 "$REPEATS"); do
-                    run_one omp "$dataset" "$size" "" "$threads" "" "" "$repeat" "$avail" "$reason"
-                done
-            done
-        done
-    done
+    for_each_dataset_size run_omp_size "$avail" "$reason"
 
     avail="$(availability_for mpi)"
     reason="$(reason_for mpi)"
-    for dataset in "${DATASETS[@]}"; do
-        for size in "${SIZES[@]}"; do
-            for procs in "${MPI_PROCS[@]}"; do
-                for repeat in $(seq 1 "$REPEATS"); do
-                    run_one mpi "$dataset" "$size" "$procs" "" "" "" "$repeat" "$avail" "$reason"
-                done
-            done
-        done
-    done
+    for_each_dataset_size run_mpi_size "$avail" "$reason"
 
     avail="$(availability_for cuda)"
     reason="$(reason_for cuda)"
-    for dataset in "${DATASETS[@]}"; do
-        for size in "${SIZES[@]}"; do
-            for block in "${CUDA_BLOCKS[@]}"; do
-                for repeat in $(seq 1 "$REPEATS"); do
-                    run_one cuda "$dataset" "$size" "" "" "$block" "" "$repeat" "$avail" "$reason"
-                done
-            done
-        done
-    done
+    for_each_dataset_size run_cuda_size "$avail" "$reason"
 
     avail="$(availability_for hybrid)"
     reason="$(reason_for hybrid)"
-    for dataset in "${DATASETS[@]}"; do
-        for size in "${SIZES[@]}"; do
-            for fraction in "${GPU_FRACTIONS[@]}"; do
-                for repeat in $(seq 1 "$REPEATS"); do
-                    run_one hybrid "$dataset" "$size" "$HYBRID_MPI" "$HYBRID_THREADS" \
-                        "$HYBRID_BLOCK" "$fraction" "$repeat" "$avail" "$reason"
-                done
-            done
-        done
-    done
+    for_each_dataset_size run_hybrid_size "$avail" "$reason"
 
     # Additional hybrid sweeps on the largest configured size.
-    local skip_default=0
-    local sweep_size
     sweep_size="$(largest_configured_size)"
     if [[ -z "$sweep_size" ]]; then
         return
@@ -630,7 +749,12 @@ run_campaign() {
     if hybrid_largest_default_covered; then
         skip_default=1
     fi
-    for dataset in "${DATASETS[@]}"; do
+    if is_synthetic_size "$sweep_size"; then
+        sweep_datasets=("synthetic")
+    else
+        sweep_datasets=("${DATASETS[@]}")
+    fi
+    for dataset in "${sweep_datasets[@]}"; do
         for procs in "${MPI_PROCS[@]}"; do
             if [[ "$skip_default" -eq 1 && "$procs" == "$HYBRID_MPI" ]]; then
                 continue

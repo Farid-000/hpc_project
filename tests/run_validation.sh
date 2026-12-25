@@ -72,6 +72,7 @@ compare_case() {
 
 echo "Unit tests"
 run_ok "csv_reader" ./test_csv_reader
+run_ok "dataset_loader" ./test_dataset
 run_ok "sequential_unit" ./test_sequential
 
 echo "Default argument smoke tests"
@@ -88,7 +89,6 @@ fi
 DATASETS=(
     "datasets/cairo_weather.csv"
     "datasets/newyork_weather.csv"
-    "datasets/open-meteo-30.05N31.30E28m.csv"
 )
 SIZES=(3 8 100 1000 10000 100000)
 
@@ -99,6 +99,35 @@ for dataset in "${DATASETS[@]}"; do
     done
     run_ok "${base}_full" compare_case "${base}_full" "" "$dataset"
 done
+
+echo "CSV threshold: N = 2000000 still reads the selected dataset"
+run_ok "newyork_N2000000" compare_case "newyork_N2000000" "2000000" "datasets/newyork_weather.csv"
+run_ok "cairo_N2000000_rejected" bash -c '! ./sequential 2000000 datasets/cairo_weather.csv >/dev/null 2>&1'
+
+echo "Synthetic threshold: N = 2000001 generates one shared series"
+run_ok "synthetic_N2000001_cairo_path" compare_case "synthetic_N2000001_cairo" "2000001" "datasets/cairo_weather.csv"
+run_ok "synthetic_N2000001_newyork_path" compare_case "synthetic_N2000001_newyork" "2000001" "datasets/newyork_weather.csv"
+run_ok "synthetic_ignores_missing_csv" ./sequential 2000001 datasets/missing_weather.csv --output results/ref_synthetic_missing.txt
+run_ok "synthetic_same_as_cairo_path" ./test_correctness results/ref_synthetic_N2000001_cairo.txt results/ref_synthetic_missing.txt
+run_ok "synthetic_same_as_newyork_path" ./test_correctness results/ref_synthetic_N2000001_cairo.txt results/ref_synthetic_N2000001_newyork.txt
+
+./sequential 2000001 datasets/cairo_weather.csv --seed 42 --output results/ref_synthetic_seed42_a.txt >/dev/null
+./sequential 2000001 datasets/newyork_weather.csv --seed 42 --output results/ref_synthetic_seed42_b.txt >/dev/null
+run_ok "synthetic_seed_reproducible" ./test_correctness results/ref_synthetic_seed42_a.txt results/ref_synthetic_seed42_b.txt
+
+./sequential 2000001 datasets/cairo_weather.csv --seed 7 --output results/ref_synthetic_seed7.txt >/dev/null
+if ./test_correctness results/ref_synthetic_seed42_a.txt results/ref_synthetic_seed7.txt >/dev/null 2>&1; then
+    echo "FAILED: synthetic_seed_changes_series"
+    fail=$((fail + 1))
+else
+    echo "---- synthetic_seed_changes_series ----"
+    pass=$((pass + 1))
+fi
+
+first_synth="$(awk 'NR==3 { print $2; exit }' results/ref_synthetic_N2000001_cairo.txt)"
+run_ok "synthetic_first_temp_in_range" awk -v t="$first_synth" 'BEGIN { exit !(t >= 15 && t <= 35) }'
+first_csv="$(awk 'NR==3 { print $2; exit }' results/ref_newyork_N2000000.txt)"
+run_ok "csv_threshold_keeps_newyork_value" awk -v t="$first_csv" 'BEGIN { exit !(t+0 == -2.4) }'
 
 echo "OpenMP thread sweep"
 for threads in 1 2 4 8; do

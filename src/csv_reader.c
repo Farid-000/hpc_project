@@ -183,7 +183,7 @@ static int row_looks_like_header_or_meta(char **fields, int nfields)
         return 0;
     }
 
-    /* A metadata value row such as "30.05,31.29,28,0,GMT,GMT" has numbers
+    /* A metadata value row of numeric site fields has numbers
      * but no timestamp and no city/time pairing used by the weather tables. */
     for (i = 0; i < nfields; ++i) {
         if (field_is_numeric(fields[i], NULL)) {

@@ -2,6 +2,7 @@
 #include "common.h"
 #include "csv_reader.h"
 #include "cuda_check.h"
+#include "dataset.h"
 #include "fd_kernel.cuh"
 #include "mpi_partition.h"
 
@@ -141,7 +142,7 @@ int main(int argc, char **argv)
 
     if (rank == 0) {
         const double load_start = MPI_Wtime();
-        if (csv_load_series(cfg.dataset_path, cfg.max_elements, &series) != 0) {
+        if (dataset_load_series(&cfg, &series) != 0) {
             load_ok = 0;
         } else if (series.count > 2147483647U) {
             load_ok = 0;
@@ -296,11 +297,12 @@ int main(int argc, char **argv)
         metrics.processing_ms = seconds_to_ms(max_proc);
         metrics.total_ms = seconds_to_ms(max_total);
 
-        print_run_header("Hybrid MPI+OpenMP+CUDA", cfg.dataset_path, series.count,
-                         TIME_STEP_HOURS, size, threads, block_size, cfg.gpu_fraction);
+        print_run_header("Hybrid MPI+OpenMP+CUDA", dataset_display_path(&cfg, &series),
+                         series.count, TIME_STEP_HOURS, size, threads, block_size,
+                         cfg.gpu_fraction);
         printf("Rank 0 CPU elements: %d\n", cpu_report);
         printf("Rank 0 GPU elements: %d\n", gpu_report);
-        csv_print_load_summary(&series);
+        dataset_print_load_summary(&series);
         print_benchmark_results(&metrics);
         print_preview_results(&series, result, series.count);
 

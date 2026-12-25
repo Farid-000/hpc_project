@@ -9,6 +9,7 @@ This repository is a from-scratch rebuild. Shared parsing, timing, and reporting
 - Preserve the original scientific calculation and boundary policy.
 - Provide five comparable implementations: Sequential, MPI, OpenMP, CUDA, and Hybrid MPI+OpenMP+CUDA.
 - Make dataset size and dataset path runtime options instead of hardcoded `N`.
+- Read CSV temperatures when `N` is 2,000,000 or less, and generate a shared synthetic series when `N` exceeds 2,000,000.
 - Measure processing time separately from total execution time, plus communication and GPU transfer overhead where those costs exist.
 - Validate every parallel result against the sequential reference.
 
@@ -45,7 +46,7 @@ No one-sided difference is introduced at the ends.
 
 ### Sequential (`src/sequential.c`)
 
-Reference implementation. Rank-free C code reads the cleaned temperature series, allocates the result array, evaluates the stencil in a single loop, and prints timings plus the first eight results. Parallel programs are validated against this output.
+Reference implementation. Rank-free C code loads the temperature series through the shared dataset loader, allocates the result array, evaluates the stencil in a single loop, and prints timings plus the first eight results. Parallel programs are validated against this output.
 
 ### MPI (`src/mpi.c`)
 
@@ -93,11 +94,11 @@ All MPI ranks currently share CUDA device 0, which matches a typical single-GPU 
 .
 ├── datasets/
 │   ├── cairo_weather.csv
-│   ├── newyork_weather.csv
-│   └── open-meteo-30.05N31.30E28m.csv
+│   └── newyork_weather.csv
 ├── include/
 │   ├── common.h
 │   ├── csv_reader.h
+│   ├── dataset.h
 │   ├── finite_difference.h
 │   ├── benchmark.h
 │   ├── system_info.h
@@ -107,6 +108,7 @@ All MPI ranks currently share CUDA device 0, which matches a typical single-GPU 
 ├── src/
 │   ├── common.c
 │   ├── csv_reader.c
+│   ├── dataset.c
 │   ├── finite_difference.c
 │   ├── benchmark.c
 │   ├── system_info.c
@@ -120,6 +122,7 @@ All MPI ranks currently share CUDA device 0, which matches a typical single-GPU 
 │   └── sysinfo_gpu.cu
 ├── tests/
 │   ├── test_csv_reader.c
+│   ├── test_dataset.c
 │   ├── test_sequential.c
 │   ├── test_correctness.c
 │   └── run_validation.sh
@@ -143,7 +146,6 @@ All MPI ranks currently share CUDA device 0, which matches a typical single-GPU 
 | --- | --- | --- |
 | `datasets/cairo_weather.csv` | `city,timestamp,temperature,flag` with no header | 761,664 rows; last 24 temperatures on 2026-11-20 are missing |
 | `datasets/newyork_weather.csv` | same headerless layout | Four concatenated station series: Manhattan, Bronx, Staten Island, Far Rockaway. 99 trailing missing temperatures, 24/25 per station |
-| `datasets/open-meteo-30.05N31.30E28m.csv` | metadata block, blank line, then `time,temperature_2m (°C)` | 112,968 valid hourly samples after the metadata/header rows |
 
 Default dataset for every program: `datasets/cairo_weather.csv`.
 
@@ -159,9 +161,33 @@ The shared reader (`src/csv_reader.c`):
 - **skips** records whose temperature is missing, empty, or non-finite
 - never replaces a missing temperature with `0`, a neighbor value, or `NAN`
 - requires at least three valid observations
-- if `N` is given, keeps the first `N` valid observations and rejects a request larger than the cleaned series
+- if `N` is given and `N <= 2000000`, keeps the first `N` valid observations and rejects a request larger than the cleaned series
 
 The supplied files only contain trailing missing temperatures, so skipping them leaves a uniformly hourly series. If a future file had interior gaps, those rows would also be omitted rather than silently treated as valid temperatures; the hourly step `h = 1` would then be an approximation across the gap. That policy is intentional and is reported in the load summary (`Skipped missing temperatures`).
+
+CSV parsing is unchanged. Every implementation still uses `src/csv_reader.c` for Cairo and New York files.
+
+### Input selection and synthetic temperatures
+
+The shared loader (`src/dataset.c`) chooses the input from the requested `N`:
+
+| Requested `N` | Input |
+| --- | --- |
+| omitted | Entire cleaned CSV series, as before |
+| `N <= 2000000` | First `N` valid temperatures from the selected CSV dataset |
+| `N > 2000000` | `N` synthetic temperatures; Cairo and New York CSV files are not read |
+
+Synthetic values are independent uniform samples in **[15 °C, 35 °C]**. The generator is a portable SplitMix64 sequence, so Sequential, MPI, OpenMP, CUDA, and Hybrid all consume the same series for a given `N` and seed.
+
+The seed is fixed and configurable:
+
+- default: `42`
+- environment variable: `HPC_RANDOM_SEED`
+- command-line override: `--seed S`
+
+`--seed` and `HPC_RANDOM_SEED` affect only the synthetic path. CSV runs ignore them.
+
+When `N` exceeds 2,000,000 the dataset path argument is accepted and ignored, so existing command lines keep working. The run header prints `Dataset: synthetic`.
 
 ## Command-line arguments
 
@@ -173,11 +199,12 @@ program [N] [dataset.csv] [options]
 
 | Argument | Meaning |
 | --- | --- |
-| `N` | Optional. Process the first `N` valid temperatures. If omitted, process the entire cleaned dataset. |
-| `dataset.csv` | Optional. Defaults to `datasets/cairo_weather.csv`. A path may also be given as the first positional argument when `N` is omitted. |
+| `N` | Optional. If omitted, process the entire cleaned CSV dataset. If `N <= 2000000`, process the first `N` valid CSV temperatures. If `N > 2000000`, generate `N` synthetic temperatures and skip the CSV files. |
+| `dataset.csv` | Optional. Defaults to `datasets/cairo_weather.csv`. A path may also be given as the first positional argument when `N` is omitted. Ignored when `N > 2000000`. |
 | `--output PATH` | Write the full result table used by the correctness tests. |
 | `--block-size B` | CUDA / hybrid threads per block (`32..1024`). |
 | `--gpu-fraction F` | Hybrid share of each MPI chunk assigned to the GPU (`0..1`). |
+| `--seed S` | Unsigned seed for synthetic generation. Default `42`, or `HPC_RANDOM_SEED` when that variable is set. |
 | `-h`, `--help` | Print usage. |
 
 OpenMP thread count is taken from `OMP_NUM_THREADS`. MPI process count is taken from `mpirun -np`.
@@ -225,6 +252,7 @@ Run from the project root so the default `datasets/` paths resolve.
 ./sequential 1000
 ./sequential 1000 datasets/cairo_weather.csv
 ./sequential datasets/newyork_weather.csv
+./sequential 2000001 --seed 42
 ```
 
 ### MPI
@@ -312,6 +340,7 @@ Dataset: datasets/cairo_weather.csv
 Number of elements: 1000
 MPI processes: 4
 Time step: 1.0 hour
+Data source: CSV
 Benchmark Results:
 Processing Time: X.XXXXXX ms
 Communication Time: X.XXXXXX ms
@@ -324,7 +353,9 @@ Index | Temperature | dT/dt
 ========================================
 ```
 
-For this stencil the arithmetic intensity is tiny, so end-to-end time is usually dominated by CSV parsing rather than the derivative loop. That is expected: total time and processing time answer different questions.
+For this stencil the arithmetic intensity is tiny, so end-to-end time on the CSV path is usually dominated by parsing rather than the derivative loop. Synthetic runs replace CSV I/O with generation of the same `N` values for every implementation. Total time and processing time still answer different questions.
+
+A synthetic run prints `Dataset: synthetic`, `Data source: synthetic`, the seed, and the `[15, 35]` °C range.
 
 ## Automated experiments
 
@@ -343,8 +374,10 @@ bash scripts/run_experiments.sh
 The runner:
 
 - tests Sequential, MPI, OpenMP, CUDA, and Hybrid
-- uses all three datasets and default sizes `1000`, `1000000`, and `100000000`
-- if a requested `N` is larger than a cleaned dataset, the run uses every available observation from that file
+- uses both CSV datasets for sizes `N <= 2000000`, including the default sizes `1000` and `1000000`
+- uses one shared synthetic series for sizes `N > 2000000`, including the default size `100000000`
+- if a CSV-path `N` is larger than a cleaned dataset, the run uses every available observation from that file
+- generates synthetic temperatures with seed `HPC_RANDOM_SEED` / `EXPERIMENT_RANDOM_SEED` (default `42`)
 - sweeps MPI process counts `1 2 4 8`, OpenMP thread counts `1 2 4 8`, CUDA block sizes `64 128 256 512`, and Hybrid GPU fractions `0.00 0.25 0.50 0.75 1.00`
 - also sweeps Hybrid MPI process counts, OpenMP threads, and CUDA block sizes on the largest configured size
 - repeats every configuration 3 times
@@ -367,7 +400,8 @@ Override the default matrix with environment variables when a smaller campaign i
 
 ```bash
 EXPERIMENT_REPEATS=1 \
-EXPERIMENT_SIZES="1000 1000000" \
+EXPERIMENT_SIZES="1000 1000000 2000001" \
+EXPERIMENT_RANDOM_SEED=42 \
 EXPERIMENT_MPI_PROCS="2 4" \
 EXPERIMENT_OMP_THREADS="2 4" \
 EXPERIMENT_CUDA_BLOCKS="128 256" \
@@ -381,10 +415,12 @@ make experiments
 
 Sequential output is the reference. `make test` builds the programs and runs `tests/run_validation.sh`, which:
 
-- checks the CSV reader and the sequential stencil on a known Cairo prefix
+- checks the CSV reader, the synthetic loader, and the sequential stencil on a known Cairo prefix
 - compares OpenMP, CUDA, MPI (`np = 2,3,4,5`) and hybrid against sequential dumps
 - uses `N = 3, 8, 100, 1000, 10000, 100000` and the full cleaned dataset
-- repeats the comparison on all three CSV files
+- repeats the comparison on both CSV files
+- checks the CSV path at the threshold with `N = 2000000` on New York, and rejects Cairo `N = 2000000` because that file is shorter
+- checks the synthetic path with `N = 2000001`, including identical results across implementations, ignored CSV paths, and seed reproducibility
 - sweeps OpenMP thread counts and CUDA block sizes
 - checks hybrid `--gpu-fraction 0.0` and `1.0`
 
@@ -402,7 +438,7 @@ mpirun -np 3 ./mpi 1000 datasets/cairo_weather.csv --output results/mpi.txt
 
 | Metric | Meaning |
 | --- | --- |
-| Dataset Load Time | CSV parse and cleaning |
+| Dataset Load Time | CSV parse and cleaning, or synthetic generation |
 | Allocation Time | Sequential result-array allocation |
 | Processing Time | Finite-difference work, as defined above |
 | Communication Time | MPI distribution, halo exchange, and gather |
@@ -416,7 +452,8 @@ Unavailable metrics are omitted rather than printed as zero.
 
 ## Known limitations
 
-- The derivative kernel is memory-bandwidth light and very cheap; CSV I/O dominates default full-dataset runs.
+- The derivative kernel is memory-bandwidth light and very cheap; CSV I/O dominates default full-dataset runs. Synthetic runs with `N > 2000000` replace that I/O with in-memory generation.
+- Requested `N` values above 2,000,000 never fall back to a shorter CSV file.
 - Hybrid ranks share one GPU. Multi-process CUDA concurrency on a single laptop GPU can serialize kernel launches.
 - New York observations from four stations are concatenated in file order. Derivatives at station joins mix unrelated series.
 - MPI counts use 32-bit `int`. The included datasets fit comfortably.
@@ -433,4 +470,4 @@ The implementation was compiled and executed on:
 - CUDA toolkit 13.2
 - NVIDIA GeForce RTX 5050 Laptop GPU, compute capability 12.0
 
-`make test` completed with matching sequential / OpenMP / MPI / CUDA / hybrid results for the configured cases, including uneven MPI partitions and full cleaned datasets.
+`make test` completed with matching sequential / OpenMP / MPI / CUDA / hybrid results for the configured cases, including uneven MPI partitions, full cleaned datasets, the `N = 2000000` CSV threshold, and the `N = 2000001` synthetic path.

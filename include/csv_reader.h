@@ -28,6 +28,8 @@ typedef struct {
     size_t skipped_meta;
     int temperature_column;
     int timestamp_column;
+    int synthetic;
+    unsigned long long random_seed;
     char source_path[512];
 } TemperatureSeries;
 
