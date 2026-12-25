@@ -123,6 +123,15 @@ All MPI ranks currently share CUDA device 0, which matches a typical single-GPU 
 │   ├── test_sequential.c
 │   ├── test_correctness.c
 │   └── run_validation.sh
+├── scripts/
+│   ├── run_experiments.sh
+│   └── experiment_utils.py
+├── build/
+│   ├── sequential
+│   ├── mpi
+│   ├── omp
+│   ├── cuda
+│   └── hybrid
 ├── results/
 ├── Makefile
 └── README.md
@@ -191,8 +200,11 @@ make hybrid
 make sysinfo
 make sysinfo_gpu
 make test
+make experiments
 make clean
 ```
+
+Each of the five implementations is linked to `build/<name>` and also copied to `./<name>` so existing commands such as `./sequential` and `make test` keep working.
 
 Default CUDA architecture is `sm_120` (compute capability 12.0). Override it when building for another GPU:
 
@@ -313,6 +325,57 @@ Index | Temperature | dT/dt
 ```
 
 For this stencil the arithmetic intensity is tiny, so end-to-end time is usually dominated by CSV parsing rather than the derivative loop. That is expected: total time and processing time answer different questions.
+
+## Automated experiments
+
+Run the full benchmark campaign from the project root:
+
+```bash
+make experiments
+```
+
+This builds all five implementations, writes the compiled programs to `build/`, and executes `scripts/run_experiments.sh`. The same campaign can be started directly:
+
+```bash
+bash scripts/run_experiments.sh
+```
+
+The runner:
+
+- tests Sequential, MPI, OpenMP, CUDA, and Hybrid
+- uses all three datasets and default sizes `1000`, `1000000`, and `100000000`
+- if a requested `N` is larger than a cleaned dataset, the run uses every available observation from that file
+- sweeps MPI process counts `1 2 4 8`, OpenMP thread counts `1 2 4 8`, CUDA block sizes `64 128 256 512`, and Hybrid GPU fractions `0.00 0.25 0.50 0.75 1.00`
+- also sweeps Hybrid MPI process counts, OpenMP threads, and CUDA block sizes on the largest configured size
+- repeats every configuration 3 times
+- checks MPI and CUDA availability before those experiments and records skipped/failed configurations instead of aborting the campaign
+- writes one log per execution and CSV summaries with average and median times
+
+Each campaign creates a new timestamped directory:
+
+```text
+results/experiment_YYYYMMDD_HHMMSS/
+    benchmark_results.csv
+    summary.csv
+    configuration.txt
+    logs/
+```
+
+`benchmark_results.csv` stores one row per execution, including configuration, status, parsed metrics, wall-clock time, and the log path. `summary.csv` groups repeats and reports average and median values for processing time, total time, and the implementation-specific metrics that were captured.
+
+Override the default matrix with environment variables when a smaller campaign is needed:
+
+```bash
+EXPERIMENT_REPEATS=1 \
+EXPERIMENT_SIZES="1000 1000000" \
+EXPERIMENT_MPI_PROCS="2 4" \
+EXPERIMENT_OMP_THREADS="2 4" \
+EXPERIMENT_CUDA_BLOCKS="128 256" \
+EXPERIMENT_GPU_FRACTIONS="0.50 1.00" \
+make experiments
+```
+
+`make test` is unchanged and still runs the correctness validation suite.
 
 ## Correctness validation
 
