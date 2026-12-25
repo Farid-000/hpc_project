@@ -1,0 +1,34 @@
+# Build artifacts
+build/
+*.o
+*.obj
+*.a
+*.so
+
+# Binaries
+/sequential
+/mpi
+/omp
+/cuda
+/hybrid
+/sysinfo
+/sysinfo_gpu
+/test_csv_reader
+/test_sequential
+/test_correctness
+
+# Generated benchmark dumps
+results/*
+!results/.gitkeep
+
+# Original assignment archive (datasets are extracted under datasets/)
+weather_monitoring.zip
+
+# Editor / OS
+.DS_Store
+*~
+*.swp
+.vscode/
+.idea/
+.cursor/
+.claude/
